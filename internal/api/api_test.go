@@ -20,7 +20,7 @@ func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 
 func newServer(t *testing.T, queueSize int, start bool) http.Handler {
 	store := jobs.NewStore()
-	pool := jobs.NewPool(jobs.Config{Workers: 2, BackgroundQueueSize: queueSize}, store)
+	pool := jobs.NewPool(jobs.Config{Workers: 2, BackgroundJobQueueSize: queueSize}, store)
 	if start {
 		pool.Start()
 		t.Cleanup(func() { _ = pool.Shutdown(context.Background()) })

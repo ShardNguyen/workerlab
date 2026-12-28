@@ -8,7 +8,7 @@ import (
 )
 
 func testConfig() Config {
-	return Config{Workers: 4, UserQueueSize: 10, BackgroundQueueSize: 1000}
+	return Config{Workers: 4, UserJobQueueSize: 10, BackgroundJobQueueSize: 1000}
 }
 
 // waitFor polls until the job is done or failed.
@@ -68,7 +68,7 @@ func TestEx3_DivideByZeroFails(t *testing.T) {
 // No Start() here, so nothing leaves the queue.
 func TestEx3_FullQueueRejects(t *testing.T) {
 	s := NewStore()
-	p := NewPool(Config{Workers: 1, BackgroundQueueSize: 1}, s)
+	p := NewPool(Config{Workers: 1, BackgroundJobQueueSize: 1}, s)
 
 	id, err := p.SubmitUser(Op{1, "+", 1})
 	if err != nil {
@@ -95,7 +95,7 @@ func TestEx3_FullQueueRejects(t *testing.T) {
 
 func TestEx6_UserJobSkipsTheBacklog(t *testing.T) {
 	s := NewStore()
-	p := NewPool(Config{Workers: 10, UserWorkers: 2, UserQueueSize: 10, BackgroundQueueSize: 1000}, s)
+	p := NewPool(Config{Workers: 10, UserWorkers: 2, UserJobQueueSize: 10, BackgroundJobQueueSize: 1000}, s)
 	for i := 0; i < 500; i++ {
 		if err := p.SubmitBackground(20 * time.Millisecond); err != nil {
 			t.Fatal(err)
@@ -115,7 +115,7 @@ func TestEx6_UserJobSkipsTheBacklog(t *testing.T) {
 }
 
 func TestEx6_FullBackgroundQueueDoesNotBlockUsers(t *testing.T) {
-	p := NewPool(Config{Workers: 2, UserWorkers: 1, UserQueueSize: 1, BackgroundQueueSize: 1}, NewStore())
+	p := NewPool(Config{Workers: 2, UserWorkers: 1, UserJobQueueSize: 1, BackgroundJobQueueSize: 1}, NewStore())
 	if err := p.SubmitBackground(time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestEx7_ShutdownFinishesQueuedJobs(t *testing.T) {
 
 func TestEx7_ShutdownDeadline(t *testing.T) {
 	s := NewStore()
-	p := NewPool(Config{Workers: 1, BackgroundQueueSize: 100}, s)
+	p := NewPool(Config{Workers: 1, BackgroundJobQueueSize: 100}, s)
 	for i := 0; i < 20; i++ {
 		if err := p.SubmitBackground(time.Second); err != nil {
 			t.Fatal(err)

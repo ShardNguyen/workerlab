@@ -7,14 +7,14 @@ import (
 )
 
 func TestEx5_Burst(t *testing.T) {
-	p := NewPool(Config{Workers: 1, BackgroundQueueSize: 50}, NewStore())
+	p := NewPool(Config{Workers: 1, BackgroundJobQueueSize: 50}, NewStore())
 	if got := Burst(p, 80, time.Millisecond); got != 50 {
 		t.Fatalf("accepted %d, want 50", got)
 	}
 }
 
 func TestEx5_GenerateKeepsSubmittingAndStops(t *testing.T) {
-	p := NewPool(Config{Workers: 1, BackgroundQueueSize: 1000}, NewStore())
+	p := NewPool(Config{Workers: 1, BackgroundJobQueueSize: 1000}, NewStore())
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
