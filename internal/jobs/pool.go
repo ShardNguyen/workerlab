@@ -3,6 +3,9 @@ package jobs
 import (
 	"context"
 	"errors"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,18 +16,20 @@ var (
 
 // Config sizes the pool.
 type Config struct {
-	Workers             int // total number of workers
-	UserWorkers         int // workers reserved for users; 0 means one shared queue
-	UserQueueSize       int // only used when UserWorkers > 0
-	BackgroundQueueSize int // also the shared queue's size
+	Workers                int // total number of workers
+	UserWorkers            int // workers reserved for users; 0 means one shared queue
+	UserJobQueueSize       int // how many user jobs can wait in their own queue; apply when UserWorkers > 0
+	BackgroundJobQueueSize int // how many jobs can wait in the background queue
 }
 
 // Pool is a fixed set of workers fed by buffered channels.
 type Pool struct {
-	cfg   Config
-	store *Store
+	cfg      Config
+	store    *Store
+	jobQueue chan Job
+	wg       sync.WaitGroup
+	id       atomic.Uint64
 
-	// TODO(ex3): a buffered channel of Job, a sync.WaitGroup, an ID counter.
 	// TODO(ex6): a second channel for users.
 	// TODO(ex7): what you need to close the channels safely and to give up
 	// when time runs out.
@@ -32,37 +37,103 @@ type Pool struct {
 
 // NewPool creates the queues. No worker runs until Start.
 func NewPool(cfg Config, store *Store) *Pool {
-	// TODO(ex3)
-	return &Pool{cfg: cfg, store: store}
+	return &Pool{cfg: cfg, store: store, jobQueue: make(chan Job, cfg.BackgroundJobQueueSize)}
 }
 
 // Start launches exactly cfg.Workers goroutines.
 func (p *Pool) Start() {
-	// TODO(ex3): each worker loops over the channel and runs the jobs.
-	// A background job only sleeps for job.Duration. A user job goes
-	// running -> done or failed in the store.
+	// Start the workers
+	for i := 0; i < p.cfg.Workers; i++ {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			for job := range p.jobQueue {
+				p.run(job)
+			}
+		}()
+	}
+
 	// TODO(ex6): the first cfg.UserWorkers workers read only the user queue.
+}
+
+// This function simply runs the jobs
+func (p *Pool) run(job Job) {
+	if job.Background {
+		time.Sleep(job.Duration)
+		return
+	}
+
+	record := Record{
+		ID:     job.ID,
+		Status: Running,
+	}
+
+	// To save as running
+	p.store.Put(record)
+
+	// To save done or failed later
+	defer func() { p.store.Put(record) }()
+	result, err := Compute(job.Op)
+
+	if err != nil {
+		record.Status = Failed
+		record.Error = err.Error()
+		return
+	}
+
+	record.Result = &result
+	record.Status = Done
 }
 
 // SubmitUser queues a user operation without blocking and returns its ID.
 // It returns ErrQueueFull when there is no room.
 func (p *Pool) SubmitUser(op Op) (string, error) {
-	// TODO(ex3): the job must be visible as "queued" while it waits.
-	// Think: should you store it before or after sending it?
-	return "", errTODO
+	job := Job{
+		ID:         strconv.FormatUint(p.id.Add(1), 10),
+		Op:         op,
+		Background: false,
+	}
+
+	record := Record{
+		ID:     job.ID,
+		Status: Queued,
+	}
+	p.store.Put(record)
+
+	select {
+	case p.jobQueue <- job:
+		return job.ID, nil
+	default:
+		p.store.Delete(job.ID)
+		return "", ErrQueueFull
+	}
 }
 
 // SubmitBackground queues a fake job that takes d. Do not store its result.
 func (p *Pool) SubmitBackground(d time.Duration) error {
 	// TODO(ex3)
-	return errTODO
+	job := Job{
+		Background: true,
+		Duration:   d,
+	}
+
+	select {
+	case p.jobQueue <- job:
+		return nil
+	default:
+		p.store.Delete(job.ID)
+		return ErrQueueFull
+	}
 }
 
 // Queued returns how many jobs are waiting. With one shared queue,
 // user is always 0 and everything is counted as background.
 func (p *Pool) Queued() (user, background int) {
 	// TODO(ex3): len() works on a buffered channel.
-	return 0, 0
+	if p.cfg.UserWorkers > 0 {
+		return 0, 0
+	}
+	return 0, len(p.jobQueue)
 }
 
 // Shutdown stops new jobs and waits for queued ones to finish. If ctx ends
