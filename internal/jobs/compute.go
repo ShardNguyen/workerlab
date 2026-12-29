@@ -11,8 +11,6 @@ var (
 	ErrNotFinite    = errors.New("result is not a finite number")
 )
 
-var errTODO = errors.New("TODO: not implemented yet")
-
 // ValidOp reports whether op is one of + - * /.
 func ValidOp(op string) bool {
 	switch op {
