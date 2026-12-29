@@ -30,9 +30,10 @@ type Pool struct {
 	userJobQueue chan Job
 	wg           sync.WaitGroup
 	id           atomic.Uint64
-
-	// TODO(ex7): what you need to close the channels safely and to give up
-	// when time runs out.
+	mu           sync.RWMutex
+	closed       bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 // NewPool creates the queues. No worker runs until Start.
@@ -47,6 +48,9 @@ func NewPool(cfg Config, store *Store) *Pool {
 	if cfg.UserWorkers < 1 {
 		p.userJobQueue = p.jobQueue
 	}
+
+	// Implement context to tell the workers to give up when Ctrl + C is hit
+	p.ctx, p.cancel = context.WithCancel(context.Background())
 
 	return p
 }
@@ -80,7 +84,22 @@ func (p *Pool) Start() {
 // This function simply runs the jobs
 func (p *Pool) run(job Job) {
 	if job.Background {
-		time.Sleep(job.Duration)
+		// Either wait for job duration or wait for context to be done
+		// Whichever comes first
+		select {
+		case <-time.After(job.Duration):
+		case <-p.ctx.Done():
+		}
+		return
+	}
+
+	// Mark as failed if server shut down before the job is able to ran
+	if p.ctx.Err() != nil {
+		p.store.Put(Record{
+			ID:     job.ID,
+			Status: Failed,
+			Error:  p.ctx.Err().Error(),
+		})
 		return
 	}
 
@@ -109,6 +128,13 @@ func (p *Pool) run(job Job) {
 // SubmitUser queues a user operation without blocking and returns its ID.
 // It returns ErrQueueFull when there is no room.
 func (p *Pool) SubmitUser(op Op) (string, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if p.closed {
+		return "", ErrClosed
+	}
+
 	job := Job{
 		ID:         strconv.FormatUint(p.id.Add(1), 10),
 		Op:         op,
@@ -127,13 +153,18 @@ func (p *Pool) SubmitUser(op Op) (string, error) {
 	default:
 		p.store.Delete(job.ID)
 		return "", ErrQueueFull
-
 	}
 }
 
 // SubmitBackground queues a fake job that takes d. Do not store its result.
 func (p *Pool) SubmitBackground(d time.Duration) error {
-	// TODO(ex3)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if p.closed {
+		return ErrClosed
+	}
+
 	job := Job{
 		Background: true,
 		Duration:   d,
@@ -143,7 +174,6 @@ func (p *Pool) SubmitBackground(d time.Duration) error {
 	case p.jobQueue <- job:
 		return nil
 	default:
-		p.store.Delete(job.ID)
 		return ErrQueueFull
 	}
 }
@@ -161,6 +191,37 @@ func (p *Pool) Queued() (user, background int) {
 // first, the remaining jobs are abandoned (user jobs become "failed") and
 // ctx.Err() is returned.
 func (p *Pool) Shutdown(ctx context.Context) error {
-	// TODO(ex7): sending on a closed channel panics. How do you prevent it?
-	return errTODO
+	// Lock the queues first, rewrite the close status
+	// to stop new jobs coming into the queue
+	// and close the respective job channels
+	p.mu.Lock()
+
+	// Add conditional statement here to prevent closing the same channel multiple times
+	// when pressing CTRL + C multiple times
+	if !p.closed {
+		p.closed = true
+
+		close(p.jobQueue)
+		if p.cfg.UserWorkers > 0 {
+			close(p.userJobQueue)
+		}
+	}
+	p.mu.Unlock()
+
+	// Make a channel for signaling the wait group has finished
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+
+	// Race between wait group and ctx.Done (Another Ctrl + C)
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		p.cancel() // Tell the workers to give up
+		<-done     // Wait for every workers to mark what's left as failed
+		return ctx.Err()
+	}
 }

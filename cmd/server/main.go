@@ -57,9 +57,16 @@ func main() {
 	stop() // a second Ctrl-C now kills the process
 	log.Print("shutting down")
 
-	// TODO(ex7): stop the HTTP server (srv.Shutdown), then the workers
-	// (pool.Shutdown), both within *drain. Which one must come first?
-	_ = drain
+	// Stop the HTTP server (srv.Shutdown), then the workers (pool.Shutdown), both within *drain.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), *drain)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil { // HTTP first: no new requests
+		log.Printf("http shutdown: %v", err)
+	}
+	if err := pool.Shutdown(shutdownCtx); err != nil {
+		log.Printf("gave up on remaining jobs: %v", err)
+	}
+	log.Print("bye")
 }
 
 // servePprof uses its own address so profiles are never on the public port.
