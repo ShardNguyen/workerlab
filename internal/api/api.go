@@ -18,13 +18,45 @@ type opRequest struct {
 func New(pool *jobs.Pool, store *jobs.Store) http.Handler {
 	mux := http.NewServeMux()
 
-	// TODO(ex4): register "POST /ops".
-	//   400 for bad JSON, a missing a or b, or an unknown op
-	//   503 when the pool refuses the job
-	//   202 with {"id": "..."} otherwise
+	mux.HandleFunc("POST /ops", func(w http.ResponseWriter, r *http.Request) {
+		// Validate if request can be parsed
+		var req opRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
 
-	// TODO(ex4): register "GET /ops/{id}" (see r.PathValue).
-	//   404 for an unknown id, else 200 with the Record
+		// Validate the request's operation
+		if req.A == nil || req.B == nil || !jobs.ValidOp(req.Op) {
+			writeError(w, http.StatusBadRequest, "need a, b and op (one of + - * /)")
+			return
+		}
+
+		// Submit the operation.
+		id, err := pool.SubmitUser(jobs.Op{
+			A:  *req.A,
+			Op: req.Op,
+			B:  *req.B,
+		})
+
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
+	})
+
+	mux.HandleFunc("GET /ops/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		record, exist := store.Get(id)
+
+		if !exist {
+			writeError(w, http.StatusNotFound, "Record does not exist")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, record)
+	})
 
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, r *http.Request) {
 		user, bg := pool.Queued()
