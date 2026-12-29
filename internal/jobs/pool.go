@@ -24,26 +24,49 @@ type Config struct {
 
 // Pool is a fixed set of workers fed by buffered channels.
 type Pool struct {
-	cfg      Config
-	store    *Store
-	jobQueue chan Job
-	wg       sync.WaitGroup
-	id       atomic.Uint64
+	cfg          Config
+	store        *Store
+	jobQueue     chan Job
+	userJobQueue chan Job
+	wg           sync.WaitGroup
+	id           atomic.Uint64
 
-	// TODO(ex6): a second channel for users.
 	// TODO(ex7): what you need to close the channels safely and to give up
 	// when time runs out.
 }
 
 // NewPool creates the queues. No worker runs until Start.
 func NewPool(cfg Config, store *Store) *Pool {
-	return &Pool{cfg: cfg, store: store, jobQueue: make(chan Job, cfg.BackgroundJobQueueSize)}
+	p := &Pool{
+		cfg:          cfg,
+		store:        store,
+		jobQueue:     make(chan Job, cfg.BackgroundJobQueueSize),
+		userJobQueue: make(chan Job, cfg.UserJobQueueSize)}
+
+	// Share with job queue if there are no user workers
+	if cfg.UserWorkers < 1 {
+		p.userJobQueue = p.jobQueue
+	}
+
+	return p
 }
 
 // Start launches exactly cfg.Workers goroutines.
 func (p *Pool) Start() {
 	// Start the workers
-	for i := 0; i < p.cfg.Workers; i++ {
+	i := 0
+
+	for ; i < p.cfg.UserWorkers; i++ {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			for job := range p.userJobQueue {
+				p.run(job)
+			}
+		}()
+	}
+
+	for ; i < p.cfg.Workers; i++ {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -52,8 +75,6 @@ func (p *Pool) Start() {
 			}
 		}()
 	}
-
-	// TODO(ex6): the first cfg.UserWorkers workers read only the user queue.
 }
 
 // This function simply runs the jobs
@@ -101,11 +122,12 @@ func (p *Pool) SubmitUser(op Op) (string, error) {
 	p.store.Put(record)
 
 	select {
-	case p.jobQueue <- job:
+	case p.userJobQueue <- job:
 		return job.ID, nil
 	default:
 		p.store.Delete(job.ID)
 		return "", ErrQueueFull
+
 	}
 }
 
@@ -129,9 +151,8 @@ func (p *Pool) SubmitBackground(d time.Duration) error {
 // Queued returns how many jobs are waiting. With one shared queue,
 // user is always 0 and everything is counted as background.
 func (p *Pool) Queued() (user, background int) {
-	// TODO(ex3): len() works on a buffered channel.
 	if p.cfg.UserWorkers > 0 {
-		return 0, 0
+		return len(p.userJobQueue), len(p.jobQueue)
 	}
 	return 0, len(p.jobQueue)
 }
